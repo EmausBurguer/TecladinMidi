@@ -1,0 +1,85 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Meu Pad</title><style>
+:root{--bg:#10232b;--k:#1c3a45;--t:#eef6f4;--on:#ffc857}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:17px -apple-system,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px 32px;max-width:480px;margin:auto}
+h1{font-size:26px;margin:0}h2{font-size:18px;margin:22px 0 8px}
+button{font:inherit;color:var(--t);background:var(--k);border:0;border-radius:10px;padding:14px 4px;width:100%}
+button.on{background:var(--on);color:#10232b;font-weight:700}
+.g{display:grid;gap:8px;grid-template-columns:repeat(4,1fr)}.two{grid-template-columns:1fr 1fr}
+label{display:block;margin:14px 0}input{width:100%;accent-color:var(--on)}#st{min-height:22px;color:var(--on)}
+</style></head><body>
+<h1>Meu Pad</h1><p id="st">Toque em "Ligar som" para começar.</p>
+<div class="g two"><button id="go">Ligar som</button><button id="test">Testar timbre</button></div>
+<h2>Timbre do teclado</h2><div class="g two" id="tb"></div>
+<label>Sustain: <b id="sv">3</b> s<input id="sus" type="range" min="1" max="8" step="0.5" value="3"></label>
+<button id="cl" class="on">Limpar ao trocar de acorde</button>
+<label>Volume do teclado<input id="vk" type="range" min="0" max="1" step="0.01" value="0.7"></label>
+<h2>Pad contínuo</h2><div class="g" id="pad"></div>
+<label>Volume do pad<input id="vp" type="range" min="0" max="1" step="0.01" value="0.4"></label>
+<button id="stop">Parar tudo</button>
+<script>
+const $=i=>document.getElementById(i),say=m=>$('st').textContent=m,f=n=>440*2**((n-69)/12);
+let ac,keys,pads,timbre=0,pad=null,clean=true,voices=[],hits=[];
+const T=[
+ {n:'Piano elétrico',w:[['sine',1,1],['sine',2,.3],['triangle',4,.08]],a:.005,d:4,c:5000},
+ {n:'Órgão',w:[['sine',1,.6],['sine',2,.4],['sine',3,.25]],a:.02,d:0,c:6000},
+ {n:'Strings',w:[['sawtooth',.997,.3],['sawtooth',1.003,.3]],a:.25,d:0,c:2500},
+ {n:'Synth',w:[['square',1,.25],['sawtooth',1.006,.3]],a:.01,d:0,c:3000}];
+function start(){
+ if(!ac){
+  if(navigator.audioSession)navigator.audioSession.type='playback';
+  ac=new(window.AudioContext||window.webkitAudioContext)();
+  const out=ac.createDynamicsCompressor();out.connect(ac.destination);
+  keys=ac.createGain();pads=ac.createGain();keys.connect(out);pads.connect(out);vol();midi();
+ }
+ ac.resume();$('go').className='on';
+}
+function vol(){if(ac){keys.gain.value=$('vk').value*.5;pads.gain.value=$('vp').value*.4}}
+function voice(freq,wave,gain,cut,dest){
+ const g=ac.createGain(),l=ac.createBiquadFilter();l.frequency.value=cut;g.gain.value=0;l.connect(g);g.connect(dest);
+ const os=wave.map(([type,m,v])=>{const o=ac.createOscillator(),a=ac.createGain();o.type=type;o.frequency.value=freq*m;a.gain.value=v*gain;o.connect(a);a.connect(l);o.start();return o});
+ return{g,os}
+}
+function fade(v,s){const t=ac.currentTime,p=v.g.gain;
+ if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(t);else{p.cancelScheduledValues(t);p.setValueAtTime(p.value,t)}
+ p.linearRampToValueAtTime(0,t+s);v.os.forEach(o=>o.stop(t+s+.05))}
+function drop(v,s){fade(v,s);voices=voices.filter(x=>x!==v)}
+function on(n,vel){
+ start();const now=ac.currentTime,t=T[timbre];
+ voices.filter(v=>v.n===n).forEach(v=>drop(v,.05));
+ const v=voice(f(n),t.w,1,t.c,keys),p=v.g.gain,peak=.15+.6*vel/127;
+ p.setValueAtTime(0,now);p.linearRampToValueAtTime(peak,now+t.a);
+ if(t.d)p.setTargetAtTime(peak*.25,now+t.a,t.d/3);
+ Object.assign(v,{n,held:true,at:now});voices.push(v);
+ hits=hits.filter(x=>now-x<.09);hits.push(now);
+ if(clean&&hits.length>=3)voices.filter(x=>!x.held&&x.at<hits[0]).forEach(x=>drop(x,.15));
+ if(voices.length>24)drop(voices[0],.05);
+}
+function off(n){voices.filter(v=>v.n===n&&v.held).forEach(v=>{v.held=false;const s=+$('sus').value;fade(v,s);setTimeout(()=>voices=voices.filter(x=>x!==v),s*1000)})}
+function midi(){
+ if(!navigator.requestMIDIAccess)return say('Sem MIDI aqui. Abra no MIDIWeb Browser.');
+ navigator.requestMIDIAccess().then(m=>{
+  const bind=()=>{const i=[...m.inputs.values()];i.forEach(x=>x.onmidimessage=({data:[s,n,v]})=>{const c=s&240;if(c===144&&v)on(n,v);else if(c===128||c===144)off(n)});
+   say(i.length?'Conectado: '+i.map(x=>x.name).join(', '):'Nenhum teclado encontrado ainda.')};
+  m.onstatechange=bind;bind();
+ }).catch(()=>say('Permita o acesso ao MIDI e recarregue.'));
+}
+function setPad(i){
+ start();const t=ac.currentTime;if(pad){fade(pad.v,2.5)}
+ const same=pad&&pad.i===i;pad=null;
+ if(!same&&i>=0){const r=f(48+i),v=voice(r,[['sawtooth',.997,.2],['sawtooth',1.003,.2],['sawtooth',1.498,.1],['sine',.5,.4],['triangle',2,.15]],1,900,pads);
+  v.g.gain.setValueAtTime(0,t);v.g.gain.linearRampToValueAtTime(1,t+2.5);pad={i,v}}
+ [...$('pad').children].forEach((b,k)=>b.className=pad&&pad.i===k?'on':'');
+}
+const btn=(box,txt,fn)=>{const b=document.createElement('button');b.textContent=txt;b.onclick=()=>fn(b);$(box).append(b);return b};
+T.forEach((t,i)=>btn('tb',t.n,()=>{timbre=i;[...$('tb').children].forEach((b,k)=>b.className=k===i?'on':'')}));
+$('tb').firstChild.className='on';
+'C C# D Eb E F F# G Ab A Bb B'.split(' ').forEach((n,i)=>btn('pad',n,()=>setPad(i)));
+$('go').onclick=start;
+$('test').onclick=()=>{start();[60,64,67].forEach(n=>{on(n,90);setTimeout(()=>off(n),400)})};
+$('sus').oninput=e=>$('sv').textContent=e.target.value;
+$('vk').oninput=$('vp').oninput=vol;
+$('cl').onclick=()=>{clean=!clean;$('cl').className=clean?'on':''};
+$('stop').onclick=()=>{if(ac){[...voices].forEach(v=>drop(v,.1));if(pad)setPad(pad.i)}};
+</script></body></html>
